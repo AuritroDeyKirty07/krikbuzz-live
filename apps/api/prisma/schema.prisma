@@ -1,0 +1,165 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum MatchStatus {
+  UPCOMING
+  LIVE
+  COMPLETED
+}
+
+enum InningsStatus {
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum PredictionBucket {
+  BUCKET_0_5
+  BUCKET_6_10
+  BUCKET_11_PLUS
+}
+
+enum ModerationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model User {
+  id           String        @id @default(cuid())
+  name         String
+  email        String        @unique
+  passwordHash String
+  role         UserRole      @default(USER)
+  // Accounts are deactivated with this timestamp; historical records remain linked.
+  deletedAt    DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  predictions  Prediction[]
+  chatMessages ChatMessage[]
+}
+
+model Match {
+  id           String        @id @default(cuid())
+  homeTeam     String
+  awayTeam     String
+  venue        String
+  status       MatchStatus   @default(UPCOMING)
+  startTime    DateTime
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  innings      Innings[]
+  balls        Ball[]
+  chatMessages ChatMessage[]
+
+  @@index([status, startTime])
+  @@index([startTime])
+}
+
+model Innings {
+  id            String       @id @default(cuid())
+  matchId       String
+  inningsNumber Int
+  battingTeam   String
+  bowlingTeam   String
+  status        InningsStatus @default(IN_PROGRESS)
+  // Cached scoreboard aggregates, updated transactionally with related Ball rows.
+  totalRuns     Int          @default(0)
+  wickets       Int          @default(0)
+  legalBalls    Int          @default(0)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  match         Match        @relation(fields: [matchId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  balls         Ball[]
+  predictions   Prediction[]
+
+  @@unique([matchId, inningsNumber])
+  @@unique([id, matchId])
+}
+
+model Ball {
+  id        String @id @default(cuid())
+  matchId   String
+  inningsId String
+  seq       Int
+
+  // Both positions are 1-based. ballInOver counts every delivery,
+  // including wides and no-balls.
+  overNumber Int
+  ballInOver Int
+
+  // Runs scored directly by the batter.
+  runsOffBat Int @default(0)
+
+  // Total runs awarded as wides, including the wide penalty.
+  wideRuns    Int @default(0)
+  // No-ball penalty only, normally 1. No-ball deliveries may also contain bat runs and byes/leg-byes.
+  noBallRuns  Int @default(0)
+  // Bye runs.
+  byeRuns     Int @default(0)
+  // Leg-bye runs.
+  legByeRuns  Int @default(0)
+  // Other penalty runs.
+  penaltyRuns Int @default(0)
+
+  // Sum of wideRuns, noBallRuns, byeRuns, legByeRuns, and penaltyRuns.
+  extraRuns Int @default(0)
+  // runsOffBat + extraRuns.
+  totalRuns Int @default(0)
+
+  isLegalDelivery Boolean  @default(true)
+  isWicket        Boolean  @default(false)
+  wicketType      String?
+  aiCommentary    String?
+  createdAt       DateTime @default(now())
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  // Composite relation enforces matching Match and Innings.
+  innings Innings @relation(fields: [inningsId, matchId], references: [id, matchId], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([matchId, seq])
+  @@unique([inningsId, overNumber, ballInOver])
+  @@index([inningsId, seq])
+}
+
+model Prediction {
+  id         String           @id @default(cuid())
+  userId     String
+  inningsId  String
+  overNumber Int
+  bucket     PredictionBucket
+  points     Int              @default(0)
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  user       User             @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: Cascade)
+  innings    Innings          @relation(fields: [inningsId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([userId, inningsId, overNumber])
+  @@index([inningsId, overNumber, points])
+  @@index([userId, createdAt])
+}
+
+model ChatMessage {
+  id               String           @id @default(cuid())
+  userId           String
+  matchId          String
+  text             String
+  moderationStatus ModerationStatus @default(PENDING)
+  createdAt        DateTime         @default(now())
+  user             User             @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: Cascade)
+  match            Match            @relation(fields: [matchId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([matchId, createdAt])
+  @@index([userId, createdAt])
+}
