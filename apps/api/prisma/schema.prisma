@@ -58,6 +58,7 @@ model Match {
   startTime    DateTime
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
+  nextChatSeq  Int           @default(1)
   innings      Innings[]
   balls        Ball[]
   chatMessages ChatMessage[]
@@ -155,6 +156,8 @@ model ChatMessage {
   userId           String
   matchId          String
   text             String
+  // Null for rejected messages; approved messages receive a match-scoped sequence during migration/allocation.
+  seq              Int?
   moderationStatus ModerationStatus @default(PENDING)
   createdAt        DateTime         @default(now())
   user             User             @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: Cascade)
@@ -162,4 +165,5 @@ model ChatMessage {
 
   @@index([matchId, createdAt])
   @@index([userId, createdAt])
+  @@unique([matchId, seq])
 }
