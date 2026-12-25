@@ -2,6 +2,8 @@ import type { Request, Response } from "express";
 import { prisma } from "../lib/prisma";
 import { recordBallSchema } from "../schemas/innings.schema";
 import { calculateDelivery } from "../services/scoring.service";
+import { publishBallEvent } from "../realtime/socket.server";
+import { bucketForRuns, pointsForPrediction } from "../services/prediction.service";
 
 const ballFields = {
     id: true, matchId: true, inningsId: true, seq: true, overNumber: true, ballInOver: true,
@@ -108,6 +110,28 @@ export async function recordBall(req: Request, res: Response): Promise<void> {
                 },
                 select: { totalRuns: true, wickets: true, legalBalls: true }
             });
+            if (delivery.isLegalDelivery) {
+                const legalBallsInOver = await transaction.ball.count({
+                    where: { inningsId: innings.id, overNumber: delivery.overNumber, isLegalDelivery: true }
+                });
+                if (legalBallsInOver === 6) {
+                    const overBalls = await transaction.ball.findMany({
+                        where: { inningsId: innings.id, overNumber: delivery.overNumber },
+                        select: { totalRuns: true }
+                    });
+                    const actualBucket = bucketForRuns(overBalls.reduce((sum, ball) => sum + ball.totalRuns, 0));
+                    const predictions = await transaction.prediction.findMany({
+                        where: { inningsId: innings.id, overNumber: delivery.overNumber },
+                        select: { id: true, bucket: true }
+                    });
+                    for (const prediction of predictions) {
+                        await transaction.prediction.update({
+                            where: { id: prediction.id },
+                            data: { points: pointsForPrediction(prediction.bucket, actualBucket) }
+                        });
+                    }
+                }
+            }
             return { ball, innings: updatedInnings };
         });
 
@@ -115,6 +139,12 @@ export async function recordBall(req: Request, res: Response): Promise<void> {
             res.status(404).json({ error: "Innings not found." });
             return;
         }
+        await publishBallEvent({
+            type: "ball",
+            matchId: result.ball.matchId,
+            seq: result.ball.seq,
+            ball: result.ball
+        });
         res.status(201).json(result);
     } catch (error) {
         if (error instanceof Error && error.message === "LIFECYCLE_VIOLATION") {
@@ -160,5 +190,36 @@ export async function listBalls(req: Request, res: Response): Promise<void> {
     } catch (error) {
         console.error("Ball listing failed.", error);
         res.status(500).json({ error: "Unable to fetch deliveries." });
+    }
+}
+
+export async function listMatchBalls(req: Request, res: Response): Promise<void> {
+    const matchId = req.params.matchId;
+    if (typeof matchId !== "string") {
+        res.status(400).json({ error: "Invalid match id." });
+        return;
+    }
+    const since = req.query.since === undefined ? 0 : Number(req.query.since);
+    if (!Number.isInteger(since) || since < 0) {
+        res.status(400).json({ error: "since must be a non-negative integer." });
+        return;
+    }
+
+    try {
+        const match = await prisma.match.findUnique({ where: { id: matchId }, select: { id: true } });
+        if (!match) {
+            res.status(404).json({ error: "Match not found." });
+            return;
+        }
+
+        const balls = await prisma.ball.findMany({
+            where: { matchId, seq: { gt: since } },
+            orderBy: { seq: "asc" },
+            select: ballFields
+        });
+        res.status(200).json({ balls });
+    } catch (error) {
+        console.error("Match ball listing failed.", error);
+        res.status(500).json({ error: "Unable to fetch match deliveries." });
     }
 }
